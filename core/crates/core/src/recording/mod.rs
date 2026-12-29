@@ -149,6 +149,10 @@ impl<'a> Recording<'a> {
 impl Context {
     fn complete(&mut self, details: Details) {
         self.shaketune_version = self.shaketune_version.take().or(details.shaketune_version);
+        if self.host.is_none() {
+            let host = details.printer.as_ref().and_then(|printer| printer.get("host")).and_then(Value::as_str);
+            self.host = host.map(str::to_lowercase);
+        }
         for (known, new) in
             [(&mut self.printer, details.printer), (&mut self.sensor, details.sensor), (&mut self.test, details.test)]
         {

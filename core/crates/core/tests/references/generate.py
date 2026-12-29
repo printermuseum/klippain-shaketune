@@ -48,13 +48,13 @@ WARNINGS = {
     'the accelerometer was not read fast enough': 'sensor_overflows',
     'Only the first one will be used': 'extra_measurements',
 }
-HEALTH_LEVELS = {
+SCORE_LEVELS = {
     'Excellent': 'excellent',
     'Good': 'good',
     'Acceptable': 'acceptable',
-    'Potential signs of a mechanical issue': 'potential_issue',
-    'Likely a mechanical issue': 'likely_issue',
-    'Mechanical issue detected': 'issue_detected',
+    'Possible tension or mechanical problem': 'possible_problem',
+    'Likely a tension or mechanical problem': 'likely_problem',
+    'Tension or mechanical problem detected': 'problem_detected',
 }
 PURPOSES = {'Best shaper': 'best', 'For low vibrations': 'low_vibrations', 'For performance': 'performance'}
 AXES_MAP_WARNINGS = {
@@ -205,7 +205,7 @@ def shaper_cases():
 
 
 def belts_cases():
-    def case(name, first, second, kinematics='corexy', names=('A', 'B'), **options):
+    def case(name, first, second, kinematics='corexy', names=('A', 'B'), parameters=None, **options):
         options = {'test': PULSES, **options}
         directions = ([0.7, -0.7, 0.1], [0.7, 0.7, 0.05])
         recordings = [
@@ -219,12 +219,20 @@ def belts_cases():
             )
             for belt, resonances, direction, seed in zip(names, (first, second), directions, (1, 2))
         ]
-        return create_case('belts', name, recordings, kinematics=kinematics)
+        return create_case('belts', name, recordings, kinematics=kinematics, **(parameters or {}))
 
     return [
         case('healthy belts', [[61.0, 0.05, 1.0]], [[61.4, 0.05, 1.02]]),
         case('different tensions', [[61.0, 0.05, 1.0]], [[74.0, 0.05, 1.0]], test=SWEEPING),
         case('weak belt', [[61.0, 0.05, 1.0]], [[61.0, 0.05, 0.6]]),
+        case('two peaks shifted', [[37.0, 0.05, 0.7], [53.0, 0.05, 1.0]], [[44.0, 0.05, 0.7], [63.0, 0.05, 1.0]]),
+        case('missing peak', [[37.0, 0.05, 0.8], [53.0, 0.04, 1.0]], [[53.0, 0.04, 1.0]]),
+        case(
+            'same three peaks',
+            [[35.0, 0.03, 1.0], [62.0, 0.03, 1.0], [105.0, 0.03, 0.8]],
+            [[35.5, 0.03, 1.0], [62.0, 0.03, 0.95], [106.0, 0.03, 0.8]],
+        ),
+        case('only noise', [], [], noise=3000.0, parameters={'max_freq': 400.0}),
         case('loose part', [[52.0, 0.05, 1.0], [95.0, 0.03, 0.4]], [[68.0, 0.04, 0.6]], test=SWEEPING),
         case(
             'corexz with lost samples',
@@ -377,21 +385,24 @@ def compute_shaper(measurements, max_freq=200.0, square_corner_velocity=5.0, max
 
 # The result only has sentences with rounded values, so the exact ones are kept when these sentences are created
 class ExactBeltsComputation(BeltsComputation):
-    def _describe_strength(self, belts, energies):
-        text = super()._describe_strength(belts, energies)
+    def _compute_score(self, signal1, signal2, mismatch):
+        score = super()._compute_score(signal1, signal2, mismatch)
         self.exact = {
-            'strength_ratio': math.sqrt(max(energies) / min(energies)),
-            'stronger_belt': text.split()[2] if 'stronger' in text else None,
+            'score': score,
+            'overlap': self._compute_overlap(signal1.psd, signal2.psd),
+            'mismatch': mismatch,
         }
+        return score
+
+    def _describe_score(self, score):
+        text = super()._describe_score(score)
+        self.exact['score_level'] = SCORE_LEVELS[text.split(' -- ')[1]]
         return text
 
-    def _compute_mhi(self, concordance, signal1, signal2):
-        self.exact['concordance'] = concordance
-        return super()._compute_mhi(concordance, signal1, signal2)
-
-    def _mhi_lut(self, mhi):
-        text = super()._mhi_lut(mhi)
-        self.exact.update(health=mhi, health_level=HEALTH_LEVELS[text])
+    def _describe_strength(self, belts, energies):
+        text = super()._describe_strength(belts, energies)
+        self.exact['strength_ratio'] = math.sqrt(max(energies) / min(energies))
+        self.exact['stronger_belt'] = None if text is None else text.split()[1]
         return text
 
 
@@ -400,11 +411,6 @@ def compute_belts(measurements, kinematics, max_freq=200.0):
     result = computation.compute()
     signals = (result.signal1, result.signal2)
     highest = max(signal.psd.max() for signal in signals)
-    comparison = None
-    if result.similarity_text is not None:
-        similarity = max(0.0, np.corrcoef(signals[0].psd, signals[1].psd)[0, 1] * 100)
-        assert f'{similarity:.1f}%' in result.similarity_text
-        comparison = {'similarity': similarity, **computation.exact}
     return {
         'freqs': signals[0].freqs,
         'belts': [
@@ -424,7 +430,7 @@ def compute_belts(measurements, kinematics, max_freq=200.0):
             }
             for (peak1, freq1, power1), (peak2, freq2, power2) in signals[0].paired_peaks
         ],
-        'comparison': comparison,
+        'comparison': None if result.score_text is None else computation.exact,
     }
 
 
@@ -595,7 +601,7 @@ def create_stdata_files():
     samples = array('d', [100.0, 1.5, -2.25, 9806.65, 100.0003125, 0.1, 1e-3, -4.0])
     details = {
         'shaketune_version': 'v7.1.0',
-        'printer': {'kinematics': 'corexy', 'limits': {'max_velocity': 300.0}, 'input_shaper': None},
+        'printer': {'host': 'Kalico', 'kinematics': 'corexy', 'limits': {'max_velocity': 300.0}, 'input_shaper': None},
         'test': {'mode': 'SWEEPING', 'min_freq': 5.0, 'direction': [1.0, 0.0, 0.0]},
         'steady_periods': [[100.0, 100.1], [100.2, 100.3]],
         'sensor': {'name': 'adxl345 "hotend"', 'rate': 3200, 'errors': 0, 'overflows': 2},

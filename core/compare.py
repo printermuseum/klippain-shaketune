@@ -84,11 +84,12 @@ def describe_belts(data):
     values['Paired peaks: distances (Hz)'] = [pair['freq_delta'] for pair in data['paired_peaks']]
     comparison = data['comparison']
     if comparison is not None:
-        values['Similarity (%)'] = comparison['similarity']
+        values['Overlap (%)'] = comparison['overlap']
+        values['Mismatch of the peaks'] = comparison['mismatch']
         values['Strength ratio'] = comparison['strength_ratio']
         values['Stronger belt'] = comparison['stronger_belt'].upper() if comparison['stronger_belt'] else 'none'
-        values['Mechanical health (%)'] = comparison['health']
-        values['Mechanical health'] = comparison['health_level'].replace('_', ' ')
+        values['Belts score (%)'] = comparison['score']
+        values['Belts score'] = comparison['score_level'].replace('_', ' ')
     return values
 
 

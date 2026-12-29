@@ -89,6 +89,9 @@ fn compute_spectrogram(measurement: &Measurement) -> Result<(Spectrum, Grid, Vec
 
 fn run_welch(measurement: &Measurement, with_history: bool) -> Result<(Spectrum, Welch, f64), Error> {
     let samples = &measurement.samples;
+    if samples.is_empty() {
+        return Err(Error::NoSamples(measurement.name.clone()));
+    }
     let sample_rate = sample_rate(samples.len(), duration(samples))?; // as the hosts, one more than the real number
     let size = window_size(sample_rate);
     let too_short = Error::TooShort { samples: samples.len(), needed: size + 1 };

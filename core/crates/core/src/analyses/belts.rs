@@ -5,16 +5,20 @@ use serde::{Deserialize, Serialize};
 use super::{Summary, check_max_freq, compute_spectrum, find_kinematics};
 use crate::Error;
 use crate::compact;
-use crate::dsp::numeric::{correlation, covariance, interp_all, max, mean, median, percentile, variance};
+use crate::dsp::numeric::{interp_all, max};
 use crate::dsp::{Grid, PeakDetection, detect_peaks};
 use crate::recording::{Belt, Measurement, Recording, Subject};
 
 const GRAPH_POINTS: usize = 500;
 const PEAKS_DETECTION_THRESHOLD: f64 = 0.1; // relative to the highest value of the spectrum
-const MAX_PAIRING_DISTANCE: f64 = 10.0; // Hz
+/// Two peaks further apart than this part of their frequency are not the same peak
+const MAX_PEAK_DISTANCE: f64 = 0.4;
+/// A belt normally has one or two peaks
 const EXPECTED_PEAKS: usize = 2;
-/// Mechanical health lost for an unexpected peak as high as the main one
-const PEAK_PENALTY: f64 = 30.0;
+/// Score lost when both belts have an extra peak as high as the main one
+const EXTRA_PEAK_PENALTY: f64 = 15.0;
+/// Score lost when a peak as high as the main one is only on one belt
+const PEAK_MISMATCH_PENALTY: f64 = 20.0;
 /// Amplitude ratio under which the difference between the belts is not significant
 const SAME_STRENGTH_RATIO: f64 = 1.1;
 
@@ -36,7 +40,7 @@ impl Default for Parameters {
 pub struct Data {
     pub freqs: Grid,
     pub belts: [BeltSpectrum; 2],
-    /// Same peaks on both belts, from the closest pair to the farthest
+    /// Same peaks on both belts, in the order of their frequencies
     pub paired_peaks: Vec<PeakPair>,
     /// Missing when the belts are not expected to be similar with this kinematics
     pub comparison: Option<Comparison>,
@@ -63,17 +67,17 @@ pub struct PeakPair {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Comparison {
-    /// Similarity of the shape and frequencies of both curves, in percent
-    pub similarity: f64,
+    /// Tells if both belts behave in the same way with clean resonances, in percent
+    pub score: f64,
+    pub score_level: ScoreLevel,
+    /// Common area of both curves, compared to their mean area, in percent
+    pub overlap: f64,
+    /// 0 when both belts have the same peaks, plus 1 for each main peak that is only on one belt
+    pub mismatch: f64,
     /// Vibration amplitude of the strongest belt relative to the other one
     pub strength_ratio: f64,
     /// Missing when the difference is not significant
     pub stronger_belt: Option<Belt>,
-    /// Similarity that also takes the strength into account, in percent
-    pub concordance: f64,
-    /// Mechanical health, in percent
-    pub health: f64,
-    pub health_level: HealthLevel,
     pub good_zone: GoodZone,
 }
 
@@ -86,13 +90,13 @@ pub struct GoodZone {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum HealthLevel {
+pub enum ScoreLevel {
     Excellent,
     Good,
     Acceptable,
-    PotentialIssue,
-    LikelyIssue,
-    IssueDetected,
+    PossibleProblem,
+    LikelyProblem,
+    ProblemDetected,
 }
 
 pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Data, Error> {
@@ -107,7 +111,10 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
 
     let freqs = Grid::between(0.0, parameters.max_freq, GRAPH_POINTS);
     let highest = max(&belts[0].psd).max(max(&belts[1].psd));
-    let positions = pair_peaks(&freqs, &mut belts);
+    let (positions, mismatch) = pair_peaks(&freqs, &belts);
+    for (belt, side) in belts.iter_mut().zip([0, 1]) {
+        belt.unpaired_peaks.retain(|peak| !positions.iter().any(|pair| pair[side] == *peak));
+    }
     let describe_pair = |&[first, second]: &[usize; 2]| PeakPair {
         positions: [first, second],
         freq_delta: (freqs.value(second) - freqs.value(first)).abs(),
@@ -118,7 +125,7 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
         find_kinematics(recording, &parameters.kinematics),
         Some("corexy" | "limited_corexy" | "corexz" | "limited_corexz")
     );
-    let comparison = is_symmetric.then(|| compare(&belts, &positions, highest));
+    let comparison = is_symmetric.then(|| compare(&belts, mismatch, highest));
     Ok(Data { freqs, belts, paired_peaks, comparison })
 }
 
@@ -140,90 +147,110 @@ fn analyze_belt(measurement: &Measurement, max_freq: f64) -> Result<BeltSpectrum
     Ok(BeltSpectrum { belt, psd, unpaired_peaks: peaks.clone(), peaks })
 }
 
-/// Associate the closest peaks of both belts, and remove them from the unpaired ones
-fn pair_peaks(freqs: &Grid, belts: &mut [BeltSpectrum; 2]) -> Vec<[usize; 2]> {
-    let [first, second] = belts;
-    let distance = |[a, b]: [usize; 2]| (freqs.value(a) - freqs.value(b)).abs();
-    let all_pairs = |peaks1: &[usize], peaks2: &[usize]| -> Vec<[usize; 2]> {
-        peaks1.iter().flat_map(|&a| peaks2.iter().map(move |&b| [a, b])).collect()
-    };
+/// Find the pairs of peaks that give the smallest mismatch, in the order of their frequencies
+fn pair_peaks(freqs: &Grid, belts: &[BeltSpectrum; 2]) -> (Vec<[usize; 2]>, f64) {
+    let [first, second] = belts.each_ref().map(|belt| {
+        let highest = max(&belt.psd);
+        let mut peaks = belt.peaks.clone();
+        peaks.sort_unstable();
+        peaks
+            .into_iter()
+            .map(|index| Peak { index, freq: freqs.value(index), height: belt.psd[index] / highest })
+            .collect()
+    });
+    let (first, second): (Vec<Peak>, Vec<Peak>) = (first, second);
 
-    let distances: Vec<f64> = all_pairs(&first.peaks, &second.peaks).into_iter().map(distance).collect();
-    if distances.is_empty() {
-        return Vec::new();
+    // Smallest mismatch between the first peaks of each belt, for all the numbers of peaks. An unpaired peak is compared
+    // to a peak without any height, so its mismatch is the square of its height
+    let mut mismatches = vec![vec![0.0; second.len() + 1]; first.len() + 1];
+    for (i, peak) in first.iter().enumerate() {
+        mismatches[i + 1][0] = mismatches[i][0] + peak.height.powi(2);
     }
-    let spread = percentile(&distances, 75.0) - percentile(&distances, 25.0);
-    let threshold = (median(&distances) + 1.5 * spread).min(MAX_PAIRING_DISTANCE);
+    for (j, peak) in second.iter().enumerate() {
+        mismatches[0][j + 1] = mismatches[0][j] + peak.height.powi(2);
+    }
+    for (i, peak1) in first.iter().enumerate() {
+        for (j, peak2) in second.iter().enumerate() {
+            mismatches[i + 1][j + 1] = (mismatches[i][j] + peak1.mismatch(peak2))
+                .min(mismatches[i][j + 1] + peak1.height.powi(2))
+                .min(mismatches[i + 1][j] + peak2.height.powi(2));
+        }
+    }
 
-    let mut paired_peaks = Vec::new();
-    loop {
-        let mut closest = None;
-        let mut min_distance = f64::INFINITY;
-        for pair in all_pairs(&first.unpaired_peaks, &second.unpaired_peaks) {
-            if distance(pair) <= threshold && distance(pair) < min_distance {
-                min_distance = distance(pair);
-                closest = Some(pair);
-            }
+    // Follow the smallest mismatches backwards to find the pairs
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (first.len(), second.len());
+    while i > 0 && j > 0 {
+        if is_close(mismatches[i][j], mismatches[i - 1][j] + first[i - 1].height.powi(2)) {
+            i -= 1;
+        } else if is_close(mismatches[i][j], mismatches[i][j - 1] + second[j - 1].height.powi(2)) {
+            j -= 1;
+        } else {
+            (i, j) = (i - 1, j - 1);
+            pairs.push([first[i].index, second[j].index]);
         }
-        let Some(pair) = closest else {
-            return paired_peaks;
-        };
-        paired_peaks.push(pair);
-        for (belt, peak) in [&mut *first, &mut *second].into_iter().zip(pair) {
-            if let Some(position) = belt.unpaired_peaks.iter().position(|&unpaired| unpaired == peak) {
-                belt.unpaired_peaks.remove(position);
-            }
-        }
+    }
+    pairs.reverse();
+    (pairs, mismatches[first.len()][second.len()])
+}
+
+/// Peak of a belt, with its height relative to the highest one
+struct Peak {
+    index: usize,
+    freq: f64,
+    height: f64,
+}
+
+impl Peak {
+    /// It goes from the difference of height, at the same frequency, to the mismatch of two unpaired peaks
+    fn mismatch(&self, other: &Peak) -> f64 {
+        let distance = (self.freq - other.freq).abs() / (MAX_PEAK_DISTANCE * (self.freq + other.freq) / 2.0);
+        (self.height - other.height).powi(2) + 2.0 * self.height * other.height * distance.powi(2).min(1.0)
     }
 }
 
-fn compare(belts: &[BeltSpectrum; 2], paired_peaks: &[[usize; 2]], highest: f64) -> Comparison {
-    let [first, second] = belts;
-    let similarity = correlation(&first.psd, &second.psd).max(0.0) * 100.0; // zero when it is not a number
+/// Same tolerance as `numpy.isclose`
+fn is_close(value: f64, expected: f64) -> bool {
+    (value - expected).abs() <= 1e-8 + 1e-5 * expected.abs()
+}
 
+fn compare(belts: &[BeltSpectrum; 2], mismatch: f64, highest: f64) -> Comparison {
+    let [first, second] = belts;
     let [energy1, energy2] = [first, second].map(|belt| belt.psd.iter().sum::<f64>());
     let strength_ratio = (energy1.max(energy2) / energy1.min(energy2)).sqrt();
     let strongest = if energy1 >= energy2 { first } else { second };
 
-    let concordance = concordance(&first.psd, &second.psd) * 100.0;
-    let health = (concordance - unexpected_peaks_penalty(belts, paired_peaks, highest)).clamp(0.0, 100.0);
+    let common: f64 = first.psd.iter().zip(&second.psd).map(|(power1, power2)| power1.min(*power2)).sum();
+    let overlap = 100.0 * 2.0 * common / (energy1 + energy2);
+    let extra_peaks = (extra_peaks(first) + extra_peaks(second)) / 2.0;
+    let score = (overlap - EXTRA_PEAK_PENALTY * extra_peaks - PEAK_MISMATCH_PENALTY * mismatch).max(0.0);
     Comparison {
-        similarity,
+        score,
+        score_level: score_level(score),
+        overlap,
+        mismatch,
         strength_ratio,
         stronger_belt: (strength_ratio >= SAME_STRENGTH_RATIO).then_some(strongest.belt),
-        concordance,
-        health,
-        health_level: health_level(health),
         good_zone: GoodZone { height: 0.35 * highest, decay: 0.6 * highest },
     }
 }
 
-/// Lin's concordance: unlike a correlation, it also decreases when one of the signals is stronger
-fn concordance(psd1: &[f64], psd2: &[f64]) -> f64 {
-    let difference = (mean(psd1) - mean(psd2)).powi(2);
-    (2.0 * covariance(psd1, psd2) / (variance(psd1) + variance(psd2) + difference)).max(0.0)
+/// The highest peaks are expected. The other ones count with the square of their height, to ignore the small ones
+fn extra_peaks(belt: &BeltSpectrum) -> f64 {
+    let highest = max(&belt.psd);
+    let mut heights: Vec<f64> = belt.peaks.iter().map(|&peak| belt.psd[peak] / highest).collect();
+    heights.sort_by(|a, b| b.total_cmp(a));
+    heights.iter().skip(EXPECTED_PEAKS).map(|height| height.powi(2)).sum()
 }
 
-/// The highest pairs of peaks are expected, all the other peaks count according to their height
-fn unexpected_peaks_penalty(belts: &[BeltSpectrum; 2], paired_peaks: &[[usize; 2]], highest: f64) -> f64 {
-    let [first, second] = belts;
-    let mut paired_heights: Vec<f64> =
-        paired_peaks.iter().map(|&[peak1, peak2]| first.psd[peak1].max(second.psd[peak2])).collect();
-    paired_heights.sort_by(|a, b| b.total_cmp(a));
-
-    let unpaired_heights = belts.iter().flat_map(|belt| belt.unpaired_peaks.iter().map(|&peak| belt.psd[peak]));
-    let unexpected_heights: f64 = paired_heights.into_iter().skip(EXPECTED_PEAKS).chain(unpaired_heights).sum();
-    PEAK_PENALTY * unexpected_heights / highest
-}
-
-fn health_level(health: f64) -> HealthLevel {
-    match health {
-        health if health > 90.0 => HealthLevel::Excellent,
-        health if health > 80.0 => HealthLevel::Good,
-        health if health > 65.0 => HealthLevel::Acceptable,
-        health if health > 45.0 => HealthLevel::PotentialIssue,
-        health if health > 25.0 => HealthLevel::LikelyIssue,
-        _ => HealthLevel::IssueDetected,
+fn score_level(score: f64) -> ScoreLevel {
+    match score {
+        score if score > 90.0 => ScoreLevel::Excellent,
+        score if score > 80.0 => ScoreLevel::Good,
+        score if score > 65.0 => ScoreLevel::Acceptable,
+        score if score > 45.0 => ScoreLevel::PossibleProblem,
+        score if score > 25.0 => ScoreLevel::LikelyProblem,
+        _ => ScoreLevel::ProblemDetected,
     }
 }
 
@@ -231,9 +258,8 @@ impl Data {
     pub fn summary(&self) -> Summary {
         let mut summary = Summary::new();
         if let Some(comparison) = &self.comparison {
-            summary.insert("belts_similarity", comparison.similarity);
             summary.insert("belts_strength_ratio", comparison.strength_ratio);
-            summary.insert("belts_health", comparison.health);
+            summary.insert("belts_score", comparison.score);
         }
         summary
     }

@@ -64,10 +64,18 @@ fn a_graph_without_any_peak_is_accepted() {
 }
 
 #[test]
-fn belt_peaks_are_paired_up_to_10_hz() {
-    let distance = |second: f64| run_belts(60.0, second).paired_peaks.first().map(|pair| pair.freq_delta);
-    assert!(distance(68.5).is_some_and(|distance| (8.0..=10.0).contains(&distance)));
-    assert_eq!(distance(70.8), None);
+fn belt_peaks_are_paired_up_to_40_percent_of_their_frequency() {
+    let distance = |first, second| run_belts(first, second).paired_peaks.first().map(|pair| pair.freq_delta);
+    assert!(distance(60.0, 78.0).is_some_and(|distance| (16.0..=20.0).contains(&distance)));
+    assert_eq!(distance(60.0, 100.0), None);
+    assert!(distance(100.0, 78.0).is_some());
+}
+
+#[test]
+fn the_score_does_not_depend_on_the_order_of_the_belts() {
+    let score = |first, second| run_belts(first, second).comparison.unwrap().score;
+    assert!((score(60.0, 66.0) - score(66.0, 60.0)).abs() < 1.0);
+    assert!(score(60.0, 60.0) > score(60.0, 63.0) && score(60.0, 63.0) > score(60.0, 70.0));
 }
 
 #[test]

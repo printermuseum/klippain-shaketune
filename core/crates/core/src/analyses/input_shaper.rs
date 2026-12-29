@@ -104,9 +104,7 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
 
     let (mut spectrum, times, mut history) = compute_spectrogram(&measurement)?;
     spectrum.normalize_to_frequencies();
-    let mut graph_freqs = spectrum.freqs;
-    graph_freqs.truncate(parameters.max_freq);
-    let resonance = find_resonance(&spectrum.sum[..graph_freqs.len], &graph_freqs.values(), 0.0);
+    let resonance = find_resonance(&spectrum.sum, &spectrum.freqs.values(), 0.0..=parameters.max_freq);
     let resonance = resonance.ok_or(Error::InvalidSamples)?;
     let damping_ratio = resonance.damping_ratio.unwrap_or(DEFAULT_DAMPING_RATIO);
 

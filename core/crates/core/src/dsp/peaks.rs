@@ -15,14 +15,19 @@ pub struct Resonance {
     pub index: usize,
 }
 
-/// Find the main resonance above a frequency, with its damping ratio given by the half power bandwidth method
-pub fn find_resonance(psd: &[f64], freqs: &[f64], min_freq: f64) -> Option<Resonance> {
-    let first = freqs.partition_point(|&freq| freq < min_freq);
-    if first == freqs.len() {
+/// Find the main resonance between two frequencies, with its damping ratio given by the half power bandwidth method. The
+/// width of the resonance is measured on the whole spectrum
+pub fn find_resonance(psd: &[f64], freqs: &[f64], range: RangeInclusive<f64>) -> Option<Resonance> {
+    let first = freqs.partition_point(|freq| freq < range.start());
+    let end = freqs.partition_point(|freq| freq <= range.end());
+    if first >= end {
         return None;
     }
-    let index = first + argmax(&psd[first..]);
-    Some(Resonance { freq: freqs[index], damping_ratio: damping_ratio(psd, freqs, index), index })
+    let index = first + argmax(&psd[first..end]);
+    // The top of a resonance above the range is not known, so its width cannot be measured
+    let is_cut = psd.get(end).is_some_and(|&next| next > psd[index]);
+    let damping_ratio = if is_cut { None } else { damping_ratio(psd, freqs, index) };
+    Some(Resonance { freq: freqs[index], damping_ratio, index })
 }
 
 fn damping_ratio(psd: &[f64], freqs: &[f64], peak: usize) -> Option<f64> {

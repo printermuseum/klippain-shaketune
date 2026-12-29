@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::f64::consts::TAU;
+use std::ops::RangeInclusive;
 
 use shaketune_core::Error;
 use shaketune_core::dsp::numeric::{interp, median, moving_average_same, moving_average_valid, percentile};
@@ -13,6 +14,7 @@ use shaketune_core::recording::{fill_lost_samples, is_stuck};
 use shaketune_core::shapers::{Calibration, KALICO, KLIPPER, find_best_shaper};
 
 const SAMPLE_RATE: f64 = 3200.0;
+const ALL: RangeInclusive<f64> = 0.0..=f64::INFINITY;
 
 fn sine(freq: f64, duration: f64) -> Vec<Sample> {
     let sample = |i: usize| {
@@ -42,7 +44,7 @@ fn spectrum_of_a_sine_has_its_frequency_and_its_energy() {
     let mut welch = Welch::new(2048);
     welch.push(&sine(50.0, 10.0));
     let spectrum = welch.spectrum(SAMPLE_RATE).unwrap();
-    assert_close(find_resonance(&spectrum.sum, &spectrum.freqs.values(), 0.0).unwrap().freq, 50.0, 1e-9);
+    assert_close(find_resonance(&spectrum.sum, &spectrum.freqs.values(), ALL).unwrap().freq, 50.0, 1e-9);
     // The energy of a sine is half of its squared amplitude
     assert_close(spectrum.sum.iter().sum::<f64>() * spectrum.freqs.step, 500_000.0, 5.0);
     assert!(spectrum.axes[1..].iter().flatten().all(|&power| power == 0.0));
@@ -82,7 +84,7 @@ fn history_follows_a_change_of_frequency() {
     let (times, history) = welch.into_history(SAMPLE_RATE);
     assert_eq!(times.len, history.len());
     for (time, powers) in times.values().into_iter().zip(&history) {
-        let found = find_resonance(powers, &freqs, 0.0).unwrap().freq;
+        let found = find_resonance(powers, &freqs, ALL).unwrap().freq;
         if (time - 4.0).abs() > 0.4 {
             assert_close(found, if time < 4.0 { 50.0 } else { 125.0 }, 1e-9);
         }
@@ -96,18 +98,36 @@ fn damping_ratio_is_given_by_the_width_of_the_peak() {
     let psd: Vec<f64> = freqs.iter().map(|freq| (1.0 - (freq - 50.0f64).abs() / 10.0).max(0.0)).collect();
     let bandwidth = 20.0 * (1.0 - 1.0 / 2f64.sqrt()) / 50.0;
     let expected = (0.5 - (1.0 / (4.0 + 4.0 * bandwidth.powi(2) - bandwidth.powi(4))).sqrt()).sqrt();
-    let resonance = find_resonance(&psd, &freqs, 0.0).unwrap();
+    let resonance = find_resonance(&psd, &freqs, ALL).unwrap();
     assert_eq!(resonance.index, 500);
     assert_close(resonance.damping_ratio.unwrap(), expected, 1e-12);
 }
 
 #[test]
+fn width_of_a_resonance_is_measured_beyond_the_searched_range() {
+    let freqs = Grid::between(0.0, 400.0, 801).values();
+    let resonance_at_98 = gaussian(&freqs, 98.0, 1.0);
+    let psd: Vec<f64> = resonance_at_98.iter().zip(gaussian(&freqs, 300.0, 5.0)).map(|(a, b)| a + b).collect();
+    let found = find_resonance(&psd, &freqs, 0.0..=100.0).unwrap();
+    let alone = find_resonance(&resonance_at_98, &freqs, ALL).unwrap();
+    assert_eq!(found.freq, 98.0);
+    assert_close(found.damping_ratio.unwrap(), alone.damping_ratio.unwrap(), 1e-9);
+}
+
+#[test]
+fn a_resonance_above_the_searched_range_has_no_damping_ratio() {
+    let freqs = Grid::between(0.0, 200.0, 401).values();
+    let found = find_resonance(&gaussian(&freqs, 103.0, 1.0), &freqs, 0.0..=100.0).unwrap();
+    assert_eq!((found.freq, found.damping_ratio), (100.0, None));
+}
+
+#[test]
 fn damping_ratio_is_missing_without_a_complete_peak() {
     let freqs = Grid::between(0.0, 200.0, 401).values();
-    assert_eq!(find_resonance(&[1.0; 401], &freqs, 0.0).unwrap().damping_ratio, None);
-    assert_eq!(find_resonance(&freqs, &freqs, 0.0).unwrap().damping_ratio, None);
-    assert_eq!(find_resonance(&freqs, &freqs, 300.0), None);
-    assert_eq!(find_resonance(&[], &[], 0.0), None);
+    assert_eq!(find_resonance(&[1.0; 401], &freqs, ALL).unwrap().damping_ratio, None);
+    assert_eq!(find_resonance(&freqs, &freqs, ALL).unwrap().damping_ratio, None);
+    assert_eq!(find_resonance(&freqs, &freqs, 300.0..=400.0), None);
+    assert_eq!(find_resonance(&[], &[], ALL), None);
 }
 
 #[test]

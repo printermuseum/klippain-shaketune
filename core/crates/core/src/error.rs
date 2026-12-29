@@ -28,6 +28,8 @@ pub enum Error {
         needed: usize,
     },
     TooManyLostSamples,
+    /// The measurement is empty
+    NoSamples(String),
     /// The accelerometer returned the same values for a long time
     StuckSensor(String),
     NoVibration(String),
@@ -53,6 +55,7 @@ impl Error {
             Error::InvalidSampleRate => "invalid_sample_rate",
             Error::TooShort { .. } => "too_short",
             Error::TooManyLostSamples => "too_many_lost_samples",
+            Error::NoSamples(_) => "no_samples",
             Error::StuckSensor(_) => "stuck_sensor",
             Error::NoVibration(_) => "no_vibration",
             Error::NoSteadySamples(_) => "no_steady_samples",
@@ -79,6 +82,7 @@ impl fmt::Display for Error {
                 write!(f, "the recording is too short: {samples} samples instead of at least {needed}")
             }
             Error::TooManyLostSamples => write!(f, "more than half of the accelerometer samples were lost"),
+            Error::NoSamples(name) => write!(f, "the accelerometer did not send any sample during {name}"),
             Error::StuckSensor(name) => write!(f, "the accelerometer stopped measuring during {name}"),
             Error::NoVibration(name) => write!(f, "the accelerometer did not measure any vibration on {name}"),
             Error::NoSteadySamples(name) => write!(f, "no sample was received at constant speed during {name}"),

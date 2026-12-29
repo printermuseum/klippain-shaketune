@@ -161,13 +161,13 @@ impl Comparison {
         let Some(comparison) = &data.comparison else {
             return assert!(expected.is_null(), "{}: no comparison", self.case);
         };
-        self.value("similarity", comparison.similarity, &expected["similarity"]);
+        self.value("score", comparison.score, &expected["score"]);
+        self.exact("score_level", comparison.score_level, &expected["score_level"]);
+        self.value("overlap", comparison.overlap, &expected["overlap"]);
+        self.value("mismatch", comparison.mismatch, &expected["mismatch"]);
         self.value("strength_ratio", comparison.strength_ratio, &expected["strength_ratio"]);
         let stronger_belt = comparison.stronger_belt.map(|belt| format!("{belt:?}"));
         self.exact("stronger_belt", stronger_belt, &expected["stronger_belt"]);
-        self.value("concordance", comparison.concordance, &expected["concordance"]);
-        self.value("health", comparison.health, &expected["health"]);
-        self.exact("health_level", comparison.health_level, &expected["health_level"]);
     }
 
     fn static_frequency(&mut self, data: &static_frequency::Data, expected: &Value) {

@@ -170,7 +170,7 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
 
     let (motor_profiles, global_motor_profile) =
         compute_motor_profiles(&freqs.values(), &spectra, motor_angles, &angles.values(), &angles_energy);
-    let motor_resonance = find_resonance(&global_motor_profile, &freqs.values(), MIN_MOTOR_RESONANCE);
+    let motor_resonance = find_resonance(&global_motor_profile, &freqs.values(), MIN_MOTOR_RESONANCE..=f64::INFINITY);
     let detection = PeakDetection {
         threshold: PEAKS_DETECTION_THRESHOLD * highest,
         relative_height: Some(PEAKS_RELATIVE_HEIGHT),

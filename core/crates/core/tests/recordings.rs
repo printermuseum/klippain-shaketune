@@ -120,6 +120,15 @@ fn invalid_contents_are_refused() {
 }
 
 #[test]
+fn the_host_is_known_from_the_details_of_the_printer() {
+    for (content, host) in [(CURRENT_FILE, Some("kalico")), (OLD_FILE, None)] {
+        let mut recording = Recording::open(content).unwrap();
+        recording.next_measurement().unwrap();
+        assert_eq!(recording.context.host.as_deref(), host);
+    }
+}
+
+#[test]
 fn empty_lines_and_unknown_details_are_ignored() {
     let text = "\n{\"name\": \"a\", \"samples\": [[1, 2, 3, 4]], \"future\": {\"b\": 1}}\n \n";
     let measurements = read(&compress(text)).unwrap();
@@ -166,7 +175,7 @@ fn unusable_samples_are_refused() {
         (with(|samples| samples.reverse()), "invalid_sample_rate"),
         (with(|samples| samples.truncate(2048)), "too_short"),
         (with(|samples| samples.truncate(1)), "invalid_sample_rate"),
-        (with(Vec::clear), "invalid_sample_rate"),
+        (with(Vec::clear), "no_samples"),
         (with(|samples| drop(samples.drain(200..2900))), "too_many_lost_samples"),
         (with(|samples| samples[4999][0] = 1e18), "stuck_sensor"), // a hole of more than one second
         (with(|samples| samples.iter_mut().for_each(|sample| sample[1] = 0.1)), "stuck_sensor"),

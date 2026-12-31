@@ -146,7 +146,7 @@ cargo run --release -p shaketune-cli -- analyze '{"kind": "input_shaper"}' recor
 cargo build --release -p shaketune-wasm --target wasm32-unknown-unknown
 ```
 
-- **Results are numbers and identifiers**, never sentences. A threshold or a zone shown on a graph is a field of the result. Adding a field is free, changing the meaning of one increases `SCHEMA`.
+- **Results are numbers and identifiers**, never sentences. A threshold or a zone shown on a graph is a field of the result. Adding a field is free, changing the meaning of one increases `SCHEMA`. `tests/references/schema.json` has the names and types of every field: a test fails when they change, and tells how to update it.
 - **The plugin, the program and the page can have different versions.** `shaketune version` gives what the program reads and writes. An unknown parameter is ignored and named in the result, an unknown chunk of a recording is skipped unless it is required, and an error has a code and values besides its sentence.
 - **A file can come from anyone.** `recording/mod.rs` has the limits of what is read, chosen from the largest real test. A recording whose end is missing gets the `truncated` warning, and the analyses of a sweep refuse it when the sweep is not complete.
 - **Errors, never panics.** A file from a user can contain anything. `unwrap`, `expect` and `panic!` are refused outside of the tests.

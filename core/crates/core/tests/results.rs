@@ -21,17 +21,33 @@ fn klipper_probe() -> Value {
     KLIPPER.shapers.iter().map(probe).collect()
 }
 
+/// Names and types of the fields of a result, without their values
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => fields.iter().map(|(name, value)| (name.clone(), shape(value))).collect(),
+        Value::Array(items) => items.first().map(shape).into_iter().collect(),
+        Value::String(_) => json!("text"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("boolean"),
+        Value::Null => json!("nothing"),
+    }
+}
+
 #[test]
 fn results_have_a_stable_format_and_a_small_size() {
-    for (kind, max_size) in [
-        ("input_shaper", 180_000),
-        ("belts", 20_000),
-        ("static_frequency", 20_000),
-        ("vibrations_profile", 200_000),
-        ("axes_map", 150_000),
+    let mut shapes = serde_json::Map::new();
+    for (name, max_size) in [
+        ("input_shaper: resonance at the end of the test", 180_000),
+        ("belts: weak belt", 20_000),
+        ("static_frequency: two measurements", 20_000),
+        ("vibrations_profile: healthy motors", 200_000),
+        ("axes_map: tilted accelerometer", 150_000),
     ] {
-        let case = cases().into_iter().find(|case| case.name.starts_with(kind)).unwrap();
-        let content = write_stream(&json!({ "host": "kalico" }), &case.recordings);
+        let case = cases().into_iter().find(|case| case.name == name).unwrap();
+        let kind = case.parameters["kind"].as_str().unwrap();
+        // With the settings of the test, the result of the input shaper has a finding
+        let context = json!({ "host": "kalico", "test": { "max_freq": 133.0 } });
+        let content = write_stream(&context, &case.recordings);
         let report = analyze(&content[..], serde_json::from_value(case.parameters.clone()).unwrap()).unwrap();
         let text = serde_json::to_string(&report).unwrap();
         println!("{kind}: {} bytes", text.len());
@@ -43,6 +59,19 @@ fn results_have_a_stable_format_and_a_small_size() {
             assert_eq!(&result["parameters"][name], value, "{name}");
         }
         assert!(result["summary"].as_object().unwrap().values().all(Value::is_number));
+        shapes.insert(kind.to_string(), shape(&result));
+    }
+
+    // The page and the history read these names: a change must be wanted, and written in the reference
+    let expected: Value = serde_json::from_str(include_str!("references/schema.json")).unwrap();
+    if Value::Object(shapes.clone()) != expected {
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("schema.json");
+        std::fs::write(&path, format!("{:#}\n", Value::Object(shapes))).unwrap();
+        panic!(
+            "The format of the results has changed. If this is wanted, replace tests/references/schema.json with {}, \
+             and increase SCHEMA when a field was removed or has another meaning",
+            path.display()
+        );
     }
 }
 
@@ -72,6 +101,9 @@ fn a_resonance_at_the_end_of_the_test_is_found() {
 
     let report = analyze_sweep(context, 131.0, parameters.clone());
     let finding = report.findings.iter().find(|finding| finding.id == "resonance_at_range_end").unwrap();
+    assert_eq!(finding.marks.len(), 1);
+    assert_eq!((finding.marks[0].panel, finding.marks[0].to), ("spectrum", 133.0));
+    assert!((finding.marks[0].from - 0.95 * 133.0).abs() < 1e-9, "{}", finding.marks[0].from);
     let sentence = finding.sentence();
     assert!(sentence.starts_with("The strongest vibration was measured at 1"), "{sentence}");
     assert!(sentence.ends_with(" Hz, at the end of the tested range (133 Hz)."), "{sentence}");

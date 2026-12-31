@@ -265,3 +265,25 @@ impl Data {
         summary
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_starts_above_its_limit() {
+        let levels = [
+            (100.0, ScoreLevel::Excellent),
+            (90.0, ScoreLevel::Good),
+            (80.0, ScoreLevel::Acceptable),
+            (65.0, ScoreLevel::PossibleProblem),
+            (45.0, ScoreLevel::LikelyProblem),
+            (25.0, ScoreLevel::ProblemDetected),
+        ];
+        for pair in levels.windows(2) {
+            let ((_, above), (limit, level)) = (pair[0], pair[1]);
+            assert_eq!((score_level(limit + 0.01), score_level(limit)), (above, level), "{limit}");
+        }
+        assert_eq!(score_level(0.0), ScoreLevel::ProblemDetected);
+    }
+}

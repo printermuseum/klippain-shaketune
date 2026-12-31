@@ -245,6 +245,12 @@ def belts_cases():
             overflows=1,
         ),
         case('kinematics without comparison', [[52.0, 0.05, 1.0]], [[90.0, 0.05, 1.0]], 'cartesian', rate=1604.3),
+        case(
+            'more than two peaks per belt',
+            [[25.0, 0.06, 2.0], [50.0, 0.04, 1.0], [78.0, 0.03, 0.6], [110.0, 0.03, 0.4]],
+            [[25.0, 0.06, 2.0], [51.0, 0.04, 1.0], [79.0, 0.03, 0.6]],
+        ),
+        case('limited corexy', [[61.0, 0.05, 1.0]], [[66.0, 0.05, 0.9]], 'limited_corexy'),
     ]
 
 
@@ -257,7 +263,7 @@ def static_cases():
 
 
 # Back and forth movements, with the vibrations of the motors going through the resonance of the printer
-def describe_speed(angle, speed, strength, is_steady, accel):
+def describe_speed(angle, speed, strength, is_steady, accel, resonance, lost):
     cruise_time, pause = 0.7, 0.05
     ramp_time = speed / accel
     segments, steady_periods, time = [], [], 0.0
@@ -270,21 +276,22 @@ def describe_speed(angle, speed, strength, is_steady, accel):
     return describe_recording(
         f'vib_an{angle:.2f}sp{speed:.2f}'.replace('.', '_'),
         {'type': 'speed', 'value': {'angle': angle, 'speed': speed}},
-        [[75.0, 0.08, 1.0]],
+        [resonance],
         segments=segments,
         direction=[math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0.05],
         tone=[speed / 0.8, strength],
         noise=100.0,
         seed=int(angle + speed),
+        lost=lost,
         **({'steady_periods': steady_periods} if is_steady else {}),
     )
 
 
 def vibrations_cases():
-    def case(name, kinematics, strengths, is_steady=True, missing=None, accel=3000.0):
+    def case(name, kinematics, strengths, is_steady=True, missing=None, accel=3000.0, resonance=(75.0, 0.08), lost=0.0):
         angles = (45.0, 135.0) if kinematics == 'corexy' else (0.0, 90.0)
         recordings = [
-            describe_speed(angle, speed, strength, is_steady, accel)
+            describe_speed(angle, speed, strength, is_steady, accel, [*resonance, 1.0], lost)
             for angle, strength in zip(angles, strengths)
             for speed in np.arange(20.0, 125.0, 8.5).tolist()
             if (angle, speed) != missing
@@ -295,6 +302,13 @@ def vibrations_cases():
         case('healthy motors', 'corexy', (100.0, 105.0)),
         case('different motors with a missing speed', 'corexz', (150.0, 40.0), missing=(90.0, 62.5)),
         case('recording of an old version', 'cartesian', (150.0, 60.0), is_steady=False, accel=6000.0),
+        case(
+            'low frequency vibrations and a few lost samples',
+            'corexy',
+            (30.0, 30.0),
+            resonance=(18.0, 0.03),
+            lost=0.005,
+        ),
     ]
 
 
@@ -302,7 +316,7 @@ def axes_map_cases():
     accel, speed = 1500.0, 80.0
     segments = [[0.5, 0.0], [0.5 + speed / accel, accel], [0.875, 0.0], [0.875 + speed / accel, -accel], [1.5, 0.0]]
 
-    def case(name, directions, gravity, axes_map=None, strengths=(1.0, 1.0, 1.0)):
+    def case(name, directions, gravity, axes_map=None, strengths=(1.0, 1.0, 1.0), noise=150.0):
         recordings = [
             describe_recording(
                 f'axesmap_{axis}',
@@ -311,7 +325,7 @@ def axes_map_cases():
                 segments=segments,
                 direction=[strength * value for value in direction],
                 gravity=gravity,
-                noise=150.0,
+                noise=noise,
                 seed=seed,
             )
             for seed, (axis, direction, strength) in enumerate(zip('XYZ', directions, strengths))
@@ -320,6 +334,7 @@ def axes_map_cases():
 
     x, y, z = [0.99, 0.12, 0.05], [-0.12, 0.99, -0.04], [-0.05, 0.03, 0.99]
     turned = [[0.05, -0.99, 0.02], [0.03, 0.04, 0.99], [-0.99, -0.05, 0.02]]
+    misaligned = [[0.92, 0.3, 0.25], [-0.33, 0.9, -0.2], [-0.25, 0.3, 0.92]]
     return [
         case('tilted accelerometer', (x, y, z), [-490.0, 300.0, 9750.0]),
         case('turned accelerometer with an axes map', turned, [-9800.0, 100.0, 50.0], '-y, x, z'),
@@ -327,6 +342,7 @@ def axes_map_cases():
         case('moving gantry', (x, y, z), [0.0, 0.0, 9806.65], strengths=(1.0, 0.0, 1.0)),
         case('reversed axis', ([-value for value in x], y, z), [0.0, 0.0, 9806.65]),
         case('same axis twice', (x, x, z), [0.0, 0.0, 6000.0]),
+        case('noisy and badly aligned accelerometer', misaligned, [0.0, 0.0, 9806.65], noise=1400.0),
     ]
 
 
@@ -431,7 +447,10 @@ def compute_belts(measurements, kinematics, max_freq=200.0):
             }
             for (peak1, freq1, power1), (peak2, freq2, power2) in signals[0].paired_peaks
         ],
-        'comparison': None if result.score_text is None else computation.exact,
+        'comparison': None
+        if result.score_text is None
+        # The good zone is drawn by the plotter
+        else {**computation.exact, 'good_zone': {'height': 0.35 * highest, 'decay': 0.6 * highest}},
     }
 
 
@@ -486,13 +505,19 @@ def compute_axes_map(measurements, accel, current_axes_map):
     movements = []
     for index, (times, accelerations) in enumerate(result.acceleration_data):
         velocities = result.velocity_data[index][1]
+        peak_velocities = list(result.peak_velocities_data[index].values())
         movements.append(
             {
                 'detected_direction': result.direction_vectors[index],
                 'measured_direction': result.actual_directions[index],
                 'angle_error': result.angle_errors[index],
                 'confidence': result.confidences[index],
-                'peak_velocities': list(result.peak_velocities_data[index].values()),
+                'peak_velocities': peak_velocities,
+                # Found by the plotter
+                'peak_times': [
+                    times[np.argmax(curve) if peak > 0 else np.argmin(curve)]
+                    for curve, peak in zip(velocities, peak_velocities)
+                ],
                 # The Rust core only keeps a part of the curves, as it is enough to draw them
                 'times': times[::8],
                 'accelerations': [curve[::8] for curve in accelerations],
@@ -507,6 +532,8 @@ def compute_axes_map(measurements, accel, current_axes_map):
         'euler_angles': result.euler_angles,
         'gravity': result.gravity,
         'noise_level': result.noise_level,
+        # Written by the plotter
+        'noise': 'normal' if result.noise_level <= 350 else 'high' if result.noise_level <= 700 else 'too_high',
         'warnings': [
             identifier
             for message in result.quality_status['messages']

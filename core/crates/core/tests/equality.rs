@@ -168,6 +168,8 @@ impl Comparison {
         self.value("strength_ratio", comparison.strength_ratio, &expected["strength_ratio"]);
         let stronger_belt = comparison.stronger_belt.map(|belt| format!("{belt:?}"));
         self.exact("stronger_belt", stronger_belt, &expected["stronger_belt"]);
+        self.value("good_zone", comparison.good_zone.height, &expected["good_zone"]["height"]);
+        self.value("good_zone", comparison.good_zone.decay, &expected["good_zone"]["decay"]);
     }
 
     fn static_frequency(&mut self, data: &static_frequency::Data, expected: &Value) {
@@ -220,12 +222,14 @@ impl Comparison {
         self.exact("warnings", &data.warnings, &expected["warnings"]);
         self.value("gravity", data.gravity, &expected["gravity"]);
         self.value("noise_level", data.noise_level, &expected["noise_level"]);
+        self.exact("noise", data.noise, &expected["noise"]);
         for (movement, expected) in data.movements.iter().zip(expected["movements"].as_array().unwrap()) {
             self.exact("detected_direction", movement.detected_direction, &expected["detected_direction"]);
             self.curve("measured_direction", &movement.measured_direction, &expected["measured_direction"]);
             self.value("angle_error", movement.angle_error, &expected["angle_error"]);
             self.value("confidence", movement.confidence, &expected["confidence"]);
             self.curve("peak_velocities", &movement.peak_velocities, &expected["peak_velocities"]);
+            self.curve("peak_times", &movement.peak_times, &expected["peak_times"]);
             self.grid("times", &movement.times, &expected["times"]);
             for (curves, name) in [(&movement.accelerations, "accelerations"), (&movement.velocities, "velocities")] {
                 for (axis, curve) in [&curves.x, &curves.y, &curves.z].into_iter().enumerate() {

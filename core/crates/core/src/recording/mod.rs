@@ -14,7 +14,15 @@ use crate::Error;
 pub use crate::dsp::Sample;
 use crate::shapers::Probe;
 pub use quality::{Quality, Warning, fill_lost_samples, is_stuck};
-pub use stream::{Chunk, ChunkReader};
+pub use stream::{Chunk, ChunkReader, FORMAT};
+
+/// The longest test, a sweep from 1 to 300 Hz at 1 Hz per second, is 1.35 million samples with the fastest
+/// accelerometer (4500 Hz). Three times more uses 340 MB when it is read from a file of version 7, and 190 MB otherwise
+pub const MAX_SAMPLES: usize = 4_000_000;
+/// A vibrations profile from 1 to 1000 mm/s with steps of 1 mm/s has 2000 measurements, ten times the usual one
+pub const MAX_MEASUREMENTS: usize = 2_000;
+/// The usual vibrations profile is 0.1 GB once decompressed, and one up to 500 mm/s with steps of 1 mm/s is 0.6 GB
+pub const MAX_DECOMPRESSED_SIZE: u64 = 2 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +63,8 @@ pub struct Measurement {
     pub samples: Vec<Sample>,
     /// Start and end times of the constant speed phases
     pub steady_periods: Option<Vec<[f64; 2]>>,
+    /// False when the recording stops before the end of this measurement
+    pub is_complete: bool,
 }
 
 /// State of the printer and settings of the test. Everything is missing from the oldest recordings, and the details
@@ -97,6 +107,7 @@ pub struct Recording<'a> {
     /// The details come from the first measurement read
     pub context: Context,
     pub quality: Quality,
+    measurements: usize,
 }
 
 impl<'a> Recording<'a> {
@@ -111,7 +122,7 @@ impl<'a> Recording<'a> {
             let (reader, context) = stream::Reader::open(content)?;
             (Format::Stream(Box::new(reader)), context)
         };
-        Ok(Self { format, context, quality: Quality::default() })
+        Ok(Self { format, context, quality: Quality::default(), measurements: 0 })
     }
 
     /// Read, check and repair the next measurement
@@ -123,6 +134,10 @@ impl<'a> Recording<'a> {
         let Some((mut measurement, details)) = next else {
             return Ok(None);
         };
+        self.measurements += 1;
+        if self.measurements > MAX_MEASUREMENTS {
+            return Err(Error::TooLarge { what: "measurements", limit: MAX_MEASUREMENTS as u64 });
+        }
         measurement.samples = self.quality.check(&measurement.name, measurement.samples, details.sensor.as_ref())?;
         self.context.complete(details);
         Ok(Some(measurement))
@@ -143,6 +158,15 @@ impl<'a> Recording<'a> {
             Format::V1(_) => false,
             Format::Stream(reader) => reader.is_truncated(),
         }
+    }
+
+    /// Problems of the measurements read so far
+    pub fn warnings(&self) -> Vec<Warning> {
+        let mut warnings = self.quality.warnings();
+        if self.is_truncated() {
+            warnings.push(Warning::Truncated);
+        }
+        warnings
     }
 }
 

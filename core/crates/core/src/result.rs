@@ -5,14 +5,29 @@ use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::Error;
 use crate::analyses::{self, Data, Parameters};
 use crate::findings::{self, Finding};
-use crate::recording::{Context, Quality, Recording, Warning};
+use crate::recording::{Context, FORMAT, Quality, Recording, Warning};
 
 /// To increase when a field is removed or changes its meaning. Adding a field does not change it
 pub const SCHEMA: u32 = 1;
+
+/// What this version reads and writes, for a plugin or a page that was not released with it
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Version {
+    pub core_version: &'static str,
+    /// Schema of the results
+    pub schema: u32,
+    /// Newest format of the recordings that can be read
+    pub recording_format: u32,
+}
+
+pub fn version() -> Version {
+    Version { core_version: env!("CARGO_PKG_VERSION"), schema: SCHEMA, recording_format: FORMAT }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
@@ -24,6 +39,8 @@ pub struct Report {
     pub quality: Quality,
     pub warnings: Vec<Warning>,
     pub parameters: Parameters,
+    /// Names of the given parameters that this version does not know. They had no effect
+    pub unknown_parameters: Vec<String>,
     /// Main values, to follow them in the history. A name never changes its meaning
     pub summary: BTreeMap<&'static str, f64>,
     pub findings: Vec<Finding>,
@@ -42,12 +59,25 @@ pub fn analyze(content: impl Read, parameters: Parameters) -> Result<Report, Err
         core_version: env!("CARGO_PKG_VERSION"),
         truncated: recording.is_truncated(),
         quality: recording.quality,
-        warnings: recording.quality.warnings(),
+        warnings: recording.warnings(),
         context: recording.context,
         parameters,
+        unknown_parameters: Vec::new(),
         summary: data.summary(),
         findings,
         checks_run,
         data,
     })
+}
+
+/// Same as [`analyze`], with the parameters as they are given to the program and to the page. A parameter that this
+/// version does not know is ignored and named in the result, so that a newer plugin still gets its result
+pub fn analyze_json(content: impl Read, parameters: &str) -> Result<Report, Error> {
+    let invalid = |error: serde_json::Error| Error::InvalidParameter(error.to_string());
+    let given: Value = serde_json::from_str(parameters).map_err(invalid)?;
+    let parameters: Parameters = serde_json::from_value(given.clone()).map_err(invalid)?;
+    let known = serde_json::to_value(&parameters).map_err(invalid)?;
+    let names = given.as_object().into_iter().flat_map(|given| given.keys());
+    let unknown_parameters = names.filter(|name| known.get(name.as_str()).is_none()).cloned().collect();
+    Ok(Report { unknown_parameters, ..analyze(content, parameters)? })
 }

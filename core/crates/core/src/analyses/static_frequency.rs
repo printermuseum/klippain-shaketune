@@ -10,7 +10,7 @@ use crate::dsp::numeric::trapezoid;
 use crate::recording::{Recording, Subject};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Parameters {
     pub max_freq: f64,
 }

@@ -19,4 +19,4 @@ pub mod shapers;
 
 pub use analyses::Parameters;
 pub use error::Error;
-pub use result::{Report, analyze};
+pub use result::{Report, Version, analyze, analyze_json, version};

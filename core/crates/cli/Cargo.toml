@@ -17,6 +17,7 @@ serde_json.workspace = true
 shaketune-core.workspace = true
 
 [dev-dependencies]
+miniz_oxide = "0.8"
 ruzstd = "0.9"
 serde.workspace = true
 

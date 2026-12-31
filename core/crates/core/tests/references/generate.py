@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import sys
+import zlib
 from array import array
 from pathlib import Path
 
@@ -596,7 +597,7 @@ def create_shaper_definitions():
     return definitions
 
 
-# Small files of the current and previous formats, to check that both can be read
+# Small files of the formats of versions 5 to 7, to check that both can be read
 def create_stdata_files():
     samples = array('d', [100.0, 1.5, -2.25, 9806.65, 100.0003125, 0.1, 1e-3, -4.0])
     details = {
@@ -613,6 +614,37 @@ def create_stdata_files():
                 writer.add_samples(samples)
                 writer.add_details(version_details)
             writer.commit()
+
+
+def write_chunk(file, header, data=b''):
+    if data:
+        header = {**header, 'size': len(data)}
+    file.write(json.dumps(header).encode() + b'\n' + data)
+
+
+# A small file of the format of version 8, written as the plugin does: core/FORMAT.md describes it
+def create_stream_file():
+    samples = [
+        array('d', [100.0, 1.5, -2.25, 9806.65, 100.0003125, 0.1, 1e-3, -4.0, 100.000625, 0.1, 1e-3, -4.0]),
+        array('d', [100.0009375, -1e-9, 2.5e6, 0.0]),
+    ]
+    details = {'sensor': {'name': 'adxl345', 'rate': 3200, 'overflows': 1}, 'test': {'mode': 'STATIC', 'min_freq': 5.0}}
+    with open(REFERENCES / 'v8.stdata', 'wb') as file:
+        write_chunk(file, {'chunk': 'start', 'format': 2, 'context': {'shaketune_version': 'v8.0.0', 'host': 'kalico'}})
+        for axis in 'xy':
+            subject = {'type': 'axis', 'value': axis}
+            name = f'axis_{axis.upper()}_20261228_120000'
+            write_chunk(file, {'chunk': 'measurement', 'name': name, 'subject': subject, 'nominal_rate': 3200})
+            # The compressed data of a measurement is one stream, completed after each batch to be read at once
+            compressor = zlib.compressobj()
+            for batch in samples:
+                times = batch[0::4].tobytes()
+                columns = [times[byte::8] for byte in range(8)] + [batch[column::4].tobytes() for column in (1, 2, 3)]
+                data = compressor.compress(b''.join(columns)) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                write_chunk(file, {'chunk': 'samples', 'count': len(batch) // 4}, data)
+                write_chunk(file, {'chunk': 'note', 'text': 'a chunk that no version knows'}, b'ignored\n')
+            write_chunk(file, {'chunk': 'details', **details})
+        write_chunk(file, {'chunk': 'end'})
 
 
 # Let the Python code import the shapers of the host
@@ -637,6 +669,7 @@ def main():
     write_lines(f'shapers_{args.host}.json', [simplify(definition) for definition in create_shaper_definitions()])
     write_lines(f'results_{args.host}.json', [create_result(case) for case in cases])
     create_stdata_files()
+    create_stream_file()
 
 
 if __name__ == '__main__':

@@ -26,7 +26,7 @@ const CURVES_STEP: usize = 8; // only a part of the filtered samples is needed t
 const NOISE_WINDOW_TIME: f64 = 0.01; // seconds
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Parameters {
     /// Acceleration of the movements in mm/s², to know if the noise is too high
     pub accel: Option<f64>,
@@ -120,6 +120,9 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
             Subject::Axis(Axis::Z) => 2,
             _ => return Err(Error::UnexpectedMeasurement(measurement.name)),
         };
+        if !measurement.is_complete {
+            return Err(Error::IncompleteTest(measurement.name));
+        }
         found[position] = Some(analyze_movement(&measurement, configured_axes.as_ref())?);
         count += 1;
     }

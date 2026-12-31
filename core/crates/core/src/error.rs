@@ -2,12 +2,22 @@
 
 use std::fmt;
 
+use serde_json::{Value, json};
+
 /// Why a recording cannot be read or analyzed
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     /// The content is corrupt, or is not a recording of a known format
     InvalidFile(String),
-    InvalidParameter(&'static str),
+    /// The recording uses a format or a chunk that only a newer version can read
+    NewerFormat(String),
+    /// The recording is larger than any real test, so reading it could use all the memory
+    TooLarge {
+        what: &'static str,
+        limit: u64,
+    },
+    /// The parameters cannot be read, or the named one has an impossible value
+    InvalidParameter(String),
     /// The kinematics is unknown, or is not supported by the analysis
     UnsupportedKinematics(String),
     WrongMeasurementCount {
@@ -16,6 +26,8 @@ pub enum Error {
     },
     /// The analysis does not use this kind of measurement
     UnexpectedMeasurement(String),
+    /// The test was stopped before its end
+    IncompleteTest(String),
     /// No measurement was made for this axis or angle
     MissingMeasurement(String),
     NotEnoughSpeeds,
@@ -45,10 +57,13 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Error::InvalidFile(_) => "invalid_file",
+            Error::NewerFormat(_) => "newer_format",
+            Error::TooLarge { .. } => "too_large",
             Error::InvalidParameter(_) => "invalid_parameter",
             Error::UnsupportedKinematics(_) => "unsupported_kinematics",
             Error::WrongMeasurementCount { .. } => "wrong_measurement_count",
             Error::UnexpectedMeasurement(_) => "unexpected_measurement",
+            Error::IncompleteTest(_) => "incomplete_test",
             Error::MissingMeasurement(_) => "missing_measurement",
             Error::NotEnoughSpeeds => "not_enough_speeds",
             Error::InvalidSamples => "invalid_samples",
@@ -62,18 +77,46 @@ impl Error {
             Error::NoMovement { .. } => "no_movement",
         }
     }
+
+    /// Details of the error as a JSON object, to show it without its English sentence
+    pub fn values(&self) -> Value {
+        match self {
+            Error::InvalidFile(reason) | Error::InvalidParameter(reason) => json!({ "reason": reason }),
+            Error::NewerFormat(feature) => json!({ "feature": feature }),
+            Error::TooLarge { what, limit } => json!({ "what": what, "limit": limit }),
+            Error::UnsupportedKinematics(kinematics) => json!({ "kinematics": kinematics }),
+            Error::WrongMeasurementCount { expected, found } => json!({ "expected": expected, "found": found }),
+            Error::TooShort { samples, needed } => json!({ "samples": samples, "needed": needed }),
+            Error::NoMovement { axes } => json!({ "axes": axes }),
+            Error::UnexpectedMeasurement(name)
+            | Error::IncompleteTest(name)
+            | Error::MissingMeasurement(name)
+            | Error::NoSamples(name)
+            | Error::StuckSensor(name)
+            | Error::NoVibration(name)
+            | Error::NoSteadySamples(name) => json!({ "name": name }),
+            Error::NotEnoughSpeeds | Error::InvalidSamples | Error::InvalidSampleRate | Error::TooManyLostSamples => {
+                json!({})
+            }
+        }
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Error::InvalidFile(reason) => write!(f, "the file cannot be read: {reason}"),
-            Error::InvalidParameter(name) => write!(f, "the value of {name} is not valid"),
+            Error::NewerFormat(feature) => {
+                write!(f, "the recording was made by a newer version of Shake&Tune ({feature})")
+            }
+            Error::TooLarge { what, limit } => write!(f, "the recording is too large: more than {limit} {what}"),
+            Error::InvalidParameter(reason) => write!(f, "the parameters are not valid: {reason}"),
             Error::UnsupportedKinematics(name) => write!(f, "the {name} kinematics is not supported"),
             Error::WrongMeasurementCount { expected, found } => {
                 write!(f, "{expected} measurements are needed, but the recording has {found}")
             }
             Error::UnexpectedMeasurement(name) => write!(f, "the measurement {name} is not made for this analysis"),
+            Error::IncompleteTest(name) => write!(f, "the test was stopped before its end during {name}"),
             Error::MissingMeasurement(name) => write!(f, "there is no measurement for {name}"),
             Error::NotEnoughSpeeds => write!(f, "at least two speeds must be measured"),
             Error::InvalidSamples => write!(f, "the recording has impossible acceleration values"),

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Summary, check_max_freq, compute_spectrogram};
+use super::{Summary, check_max_freq, check_sweep, compute_spectrogram};
 use crate::Error;
 use crate::compact::{self, Map};
 use crate::dsp::numeric::{interp_all, max};
@@ -16,7 +16,7 @@ const MAX_VIBRATIONS: f64 = 0.05; // for the shaper recommended for performance
 const DEFAULT_DAMPING_RATIO: f64 = 0.1; // when it cannot be measured
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Parameters {
     pub max_freq: f64,
     pub square_corner_velocity: f64,
@@ -98,7 +98,11 @@ pub enum Purpose {
 pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Data, Error> {
     check_max_freq(parameters.max_freq)?;
     let measurement = recording.single_measurement()?;
+    if matches!(measurement.subject, Subject::Speed { .. }) {
+        return Err(Error::UnexpectedMeasurement(measurement.name));
+    }
     let context = &recording.context;
+    check_sweep(&measurement, &context.test)?;
     let host = parameters.host.as_deref().or(context.host.as_deref());
     let (set, host_verified) = shapers::select(host, &context.shapers_probe);
 

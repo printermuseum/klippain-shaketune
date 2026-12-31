@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Summary, check_max_freq, compute_spectrum, find_kinematics};
+use super::{Summary, check_max_freq, check_sweep, compute_spectrum, find_kinematics};
 use crate::Error;
 use crate::compact;
 use crate::dsp::numeric::{interp_all, max};
@@ -23,7 +23,7 @@ const PEAK_MISMATCH_PENALTY: f64 = 20.0;
 const SAME_STRENGTH_RATIO: f64 = 1.1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Parameters {
     /// The belts can only be compared when the kinematics is symmetric
     pub kinematics: Option<String>,
@@ -103,6 +103,7 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
     check_max_freq(parameters.max_freq)?;
     let mut belts = Vec::new();
     while let Some(measurement) = recording.next_measurement()? {
+        check_sweep(&measurement, &recording.context.test)?;
         belts.push(analyze_belt(&measurement, parameters.max_freq)?);
     }
     let mut belts: [BeltSpectrum; 2] = belts

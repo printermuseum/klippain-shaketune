@@ -10,6 +10,8 @@ use crate::dsp::{Grid, Sample};
 
 const MAX_CONSTANT_TIME: f64 = 1.0; // seconds
 const MAX_LOST_SAMPLES: f64 = 0.001; // relative to all the samples
+/// 1000 g, far above what an accelerometer measures. Higher values would not fit in the numbers of the results
+const MAX_ACCELERATION: f64 = 1e7; // mm/s²
 
 /// Quality of the measurements read so far
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -30,6 +32,8 @@ pub enum Warning {
     LostSamples,
     SensorOverflows,
     ExtraMeasurements,
+    /// The end of the recording is missing, because the test was stopped or the file was cut
+    Truncated,
 }
 
 impl Quality {
@@ -40,7 +44,10 @@ impl Quality {
         samples: Vec<Sample>,
         sensor: Option<&Map<String, Value>>,
     ) -> Result<Vec<Sample>, Error> {
-        if !samples.iter().flatten().all(|value| value.is_finite()) {
+        let is_valid = |sample: &Sample| {
+            sample[0].is_finite() && sample[1..].iter().all(|acceleration| acceleration.abs() <= MAX_ACCELERATION)
+        };
+        if !samples.iter().all(is_valid) {
             return Err(Error::InvalidSamples);
         }
         if is_stuck(&samples) {

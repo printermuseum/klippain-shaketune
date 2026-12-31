@@ -29,7 +29,7 @@ const ENERGY_SMOOTHING: usize = 15;
 const PROFILE_ANGLES: [f64; 4] = [0.0, 45.0, 90.0, 135.0];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Parameters {
     /// Taken from the recording when it is missing
     pub kinematics: Option<String>,
@@ -150,7 +150,7 @@ pub fn compute(recording: &mut Recording, parameters: &Parameters) -> Result<Dat
     check_max_freq(parameters.max_freq)?;
     let spectra = compute_spectra(recording, parameters.max_freq)?;
     let kinematics = find_kinematics(recording, &parameters.kinematics);
-    let motors = Motors::new(kinematics.ok_or(Error::InvalidParameter("kinematics"))?)?;
+    let motors = Motors::new(kinematics.ok_or(Error::InvalidParameter("kinematics".to_string()))?)?;
     let motor_angles = motors.angles();
     let Spectra { freqs, only_steady_speeds, spectra } = spectra;
     for angle in motor_angles {
@@ -223,6 +223,10 @@ fn compute_spectra(recording: &mut Recording, max_freq: f64) -> Result<Spectra, 
         let Subject::Speed { angle, speed } = measurement.subject else {
             return Err(Error::UnexpectedMeasurement(measurement.name));
         };
+        // A speed that was not measured until its end is left out
+        if !measurement.is_complete {
+            continue;
+        }
         let mut spectrum = match &measurement.steady_periods {
             Some(periods) => compute_steady_spectrum(&measurement, periods)?,
             None => {
@@ -434,12 +438,14 @@ fn exclude_peaks(zones: Vec<Zone>, peaks: &[usize], deletion_range: usize) -> Ve
 
 /// Compare the quarters of the energies on each side of the direction that is between both motors
 fn compute_symmetry(energies: &[Vec<f64>], motor_angles: [f64; 2]) -> f64 {
-    let half = energies.len() / 2;
-    let quarter = half / 2;
-    let extended = [&energies[half..], energies].concat();
-    let split = (mean(&motor_angles) * (energies.len() as f64 / 360.0)) as usize + half;
-    let correlation =
-        correlation(&extended[split - quarter..split].concat(), &extended[split..split + quarter].concat());
+    let count = energies.len();
+    let quarter = count / 4;
+    let split = (mean(&motor_angles) * (count as f64 / 360.0)) as usize + count;
+    // The angles are on a circle, so the quarter before the split can start at the end of the table
+    let quarter_from =
+        |start: usize| (start..start + quarter).flat_map(|row| &energies[row % count]).copied().collect();
+    let (before, after): (Vec<f64>, Vec<f64>) = (quarter_from(split - quarter), quarter_from(split));
+    let correlation = correlation(&before, &after);
     (100.0 * correlation.max(0.0).powf(0.75) + 10.0).clamp(0.0, 100.0)
 }
 
@@ -526,6 +532,7 @@ mod tests {
             subject: Subject::Unknown,
             samples: (0..17_600).map(sample).collect(),
             steady_periods: None,
+            is_complete: true,
         };
         let spectrum = compute_steady_spectrum(&measurement, &steady_periods).unwrap();
         // Each phase is half of the average, and the energy of a sine is half of its squared amplitude

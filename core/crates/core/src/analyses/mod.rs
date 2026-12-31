@@ -10,7 +10,7 @@ pub mod vibrations_profile;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::Error;
 use crate::dsp::numeric::max;
@@ -65,8 +65,28 @@ impl Data {
     }
 }
 
+/// Above the half of the rate of the fastest accelerometer (4500 Hz), where nothing can be measured
+const MAX_FREQ: f64 = 2500.0;
+
 fn check_max_freq(max_freq: f64) -> Result<(), Error> {
-    if (1.0..=10_000.0).contains(&max_freq) { Ok(()) } else { Err(Error::InvalidParameter("max_freq")) }
+    if (1.0..=MAX_FREQ).contains(&max_freq) { Ok(()) } else { Err(Error::InvalidParameter("max_freq".to_string())) }
+}
+
+/// Part of a sweep that can be missing, as a recording can end with its sweep and lose its last samples
+const SWEEP_END_MARGIN: f64 = 0.01;
+
+/// Refuse a sweep that was stopped before its last frequency, as the end of the recording would look like a resonance
+fn check_sweep(measurement: &Measurement, test: &Map<String, Value>) -> Result<(), Error> {
+    let setting = |name: &str| test.get(name).and_then(Value::as_f64);
+    let is_complete = match (setting("min_freq"), setting("max_freq"), setting("hz_per_sec")) {
+        (Some(min_freq), Some(max_freq), Some(hz_per_sec)) if hz_per_sec > 0.0 => {
+            let sweep_time = (max_freq - min_freq) / hz_per_sec;
+            duration(&measurement.samples) >= sweep_time * (1.0 - SWEEP_END_MARGIN)
+        }
+        // The settings of the test are missing before version 7.1, and when the recording was cut before its end
+        _ => measurement.is_complete,
+    };
+    if is_complete { Ok(()) } else { Err(Error::IncompleteTest(measurement.name.clone())) }
 }
 
 /// The kinematics given in the parameters, or the one saved in the recording

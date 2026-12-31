@@ -3,6 +3,9 @@
 
 use std::f64::consts::TAU;
 
+use miniz_oxide::deflate::core::CompressorOxide;
+use miniz_oxide::deflate::stream::deflate;
+use miniz_oxide::{MZFlush, MZStatus};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shaketune_core::recording::{Sample, Subject};
@@ -219,32 +222,53 @@ pub fn create_samples(description: &Description) -> Vec<Sample> {
 /// A recording in the format of version 8, as it is sent during a test
 pub fn write_stream(context: &Value, descriptions: &[Description]) -> Vec<u8> {
     let mut content = Vec::new();
-    write_header(&mut content, &json!({ "chunk": "start", "format": 2, "context": context }));
+    write_chunk(&mut content, json!({ "chunk": "start", "format": 2, "context": context }), &[]);
     for description in descriptions {
         let Description { name, subject, rate, .. } = description;
-        write_header(
-            &mut content,
-            &json!({ "chunk": "measurement", "name": name, "subject": subject, "nominal_rate": rate }),
-        );
+        let header = json!({ "chunk": "measurement", "name": name, "subject": subject, "nominal_rate": rate });
+        write_chunk(&mut content, header, &[]);
+        let mut compressor = CompressorOxide::default();
         for batch in create_samples(description).chunks(LIVE_BATCH) {
-            write_header(&mut content, &json!({ "chunk": "samples", "count": batch.len() }));
-            for column in 0..4 {
-                batch.iter().for_each(|sample| content.extend(sample[column].to_le_bytes()));
-            }
+            let data = compress_batch(&mut compressor, &encode_samples(batch));
+            write_chunk(&mut content, json!({ "chunk": "samples", "count": batch.len() }), &data);
         }
         let sensor = json!({ "overflows": description.overflows });
-        write_header(
-            &mut content,
-            &json!({ "chunk": "details", "sensor": sensor, "steady_periods": description.steady_periods }),
-        );
+        let details = json!({ "chunk": "details", "sensor": sensor, "steady_periods": description.steady_periods });
+        write_chunk(&mut content, details, &[]);
     }
-    write_header(&mut content, &json!({ "chunk": "end" }));
+    write_chunk(&mut content, json!({ "chunk": "end" }), &[]);
     content
 }
 
-fn write_header(content: &mut Vec<u8>, header: &Value) {
+/// A line that describes the chunk, then its data
+pub fn write_chunk(content: &mut Vec<u8>, mut header: Value, data: &[u8]) {
+    if !data.is_empty() {
+        header["size"] = json!(data.len());
+    }
     content.extend(header.to_string().bytes());
     content.push(b'\n');
+    content.extend(data);
+}
+
+/// The times byte by byte, then the accelerations on each axis
+pub fn encode_samples(samples: &[Sample]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for byte in 0..8 {
+        bytes.extend(samples.iter().map(|sample| sample[0].to_le_bytes()[byte]));
+    }
+    for axis in 1..4 {
+        samples.iter().for_each(|sample| bytes.extend(sample[axis].to_le_bytes()));
+    }
+    bytes
+}
+
+/// Add data to the compressed stream of a measurement, in a way that lets it be read without waiting for the rest
+pub fn compress_batch(compressor: &mut CompressorOxide, data: &[u8]) -> Vec<u8> {
+    let mut compressed = vec![0; data.len() + 1024];
+    let result = deflate(compressor, data, &mut compressed, MZFlush::Sync);
+    assert_eq!((result.status, result.bytes_consumed), (Ok(MZStatus::Ok), data.len()));
+    compressed.truncate(result.bytes_written);
+    compressed
 }
 
 /// A recording in the format of versions 5 to 7

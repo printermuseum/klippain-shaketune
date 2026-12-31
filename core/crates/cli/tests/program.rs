@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use common::{sweep, write_stdata, write_stream};
+use common::{cases, sweep, write_stdata, write_stream};
 use serde_json::{Value, json};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_shaketune");
@@ -49,17 +49,22 @@ fn a_recording_is_analyzed_into_a_result_file() {
 
     fs::write(&recording, &content[..content.len() / 2]).unwrap();
     let corrupt_file = run(r#"{"kind": "input_shaper"}"#);
-    assert_eq!((corrupt_file.status.code(), &events(&corrupt_file)[0]["code"]), (Some(1), &json!("invalid_file")));
+    let error = &events(&corrupt_file)[0];
+    assert_eq!((corrupt_file.status.code(), &error["code"]), (Some(1), &json!("invalid_file")));
+    assert!(error["values"]["reason"].is_string() && error["message"].is_string());
 
     fs::write(&recording, &content).unwrap();
     let wrong_parameters = run(r#"{"kind": "input_shapers"}"#);
     assert_eq!(events(&wrong_parameters)[0]["code"], "invalid_parameter");
     assert!(!result.exists());
 
-    let success = run(r#"{"kind": "input_shaper"}"#);
+    // A newer plugin can give a setting that this program does not know
+    let success = run(r#"{"kind": "input_shaper", "new_setting": 1}"#);
     assert_eq!(success.status.code(), Some(0));
     let events = events(&success);
     let stored: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+    assert_eq!(events[0], json!({ "event": "warning", "code": "unknown_parameter", "name": "new_setting" }));
+    assert_eq!(stored["unknown_parameters"], json!(["new_setting"]));
     assert_eq!(events.last().unwrap()["event"], "result");
     assert_eq!(events.last().unwrap()["summary"], stored["summary"]);
     assert_eq!(stored["data"]["kind"], "input_shaper");
@@ -81,6 +86,49 @@ fn a_test_is_followed_while_it_is_recorded() {
     assert!(events.len() > 50);
     assert!(events.iter().all(|event| event["event"] == "live"));
     assert_eq!(events[0]["frame"]["subject"], json!({ "type": "axis", "value": "x" }));
+}
+
+#[test]
+fn a_stopped_test_is_reported() {
+    let folder = Folder::new("stopped");
+    let (recording, result) = (folder.0.join("recording.stdata"), folder.0.join("result.json"));
+    let run = |kind: &str| {
+        let parameters = json!({ "kind": kind }).to_string();
+        Command::new(PROGRAM).args(["analyze", &parameters]).args([&recording, &result]).output().unwrap()
+    };
+
+    let content = write_stream(&json!({}), &[sweep(&[[60.0, 0.05, 1.0]])]);
+    fs::write(&recording, &content[..content.len() / 5]).unwrap();
+    let refused = run("input_shaper");
+    let error = &events(&refused)[0];
+    assert_eq!((refused.status.code(), &error["code"]), (Some(1), &json!("incomplete_test")));
+    assert_eq!(error["values"]["name"], "axis_X_20261228_120000");
+    assert!(!result.exists());
+
+    let case = cases().into_iter().find(|case| case.name.starts_with("static_frequency")).unwrap();
+    let content = write_stream(&json!({}), &case.recordings[..1]);
+    fs::write(&recording, &content[..content.len() / 2]).unwrap();
+    let analyzed = run("static_frequency");
+    let events = events(&analyzed);
+    assert_eq!(analyzed.status.code(), Some(0));
+    assert!(events.contains(&json!({ "event": "warning", "code": "truncated" })));
+    assert_eq!(events.last().unwrap()["event"], "result");
+    let stored: Value = serde_json::from_slice(&fs::read(&result).unwrap()).unwrap();
+    assert_eq!(stored["truncated"], true);
+    assert!(stored["warnings"].as_array().unwrap().contains(&json!("truncated")));
+}
+
+#[test]
+fn the_version_tells_what_the_program_reads_and_writes() {
+    let output = Command::new(PROGRAM).arg("version").output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let expected = json!({
+        "event": "version",
+        "core_version": env!("CARGO_PKG_VERSION"),
+        "schema": 1,
+        "recording_format": 2,
+    });
+    assert_eq!(events(&output), [expected]);
 }
 
 #[test]

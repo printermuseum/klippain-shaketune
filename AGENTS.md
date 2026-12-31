@@ -123,6 +123,7 @@ These tests do not reproduce real timing. Changes to recording, process handling
 core/
   check_layers.sh         fails when a module uses a higher layer
   compare.py              shows the results of Python and Rust side by side
+  FORMAT.md               format of the recordings of version 8
   crates/core/src/        layers, from the lowest to the highest. Each one only uses the ones before it
     dsp/                  signal processing on plain numbers. Welch computes every spectrum
     shapers/              input shapers and selection rules, one table per host
@@ -146,6 +147,8 @@ cargo build --release -p shaketune-wasm --target wasm32-unknown-unknown
 ```
 
 - **Results are numbers and identifiers**, never sentences. A threshold or a zone shown on a graph is a field of the result. Adding a field is free, changing the meaning of one increases `SCHEMA`.
+- **The plugin, the program and the page can have different versions.** `shaketune version` gives what the program reads and writes. An unknown parameter is ignored and named in the result, an unknown chunk of a recording is skipped unless it is required, and an error has a code and values besides its sentence.
+- **A file can come from anyone.** `recording/mod.rs` has the limits of what is read, chosen from the largest real test. A recording whose end is missing gets the `truncated` warning, and the analyses of a sweep refuse it when the sweep is not complete.
 - **Errors, never panics.** A file from a user can contain anything. `unwrap`, `expect` and `panic!` are refused outside of the tests.
 - **Same results as Python.** `tests/references/` has the results of the Python code for synthetic recordings. After a change of the Python analysis or of a host, create them again for both hosts, in an environment with `requirements.txt`: `python core/crates/core/tests/references/generate.py klipper ~/klipper`, then the same with `kalico ~/kalico`.
 - **Compare with Python:** `python core/compare.py klipper ~/klipper recording.stdata` analyzes a recording with both and shows each value side by side. It fails if one of them is different.
